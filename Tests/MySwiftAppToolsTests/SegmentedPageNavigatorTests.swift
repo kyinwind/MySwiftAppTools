@@ -40,26 +40,39 @@ final class SegmentedPageNavigatorTests: XCTestCase {
         XCTAssertEqual(metrics.centerY(for: 199), 399)
     }
 
-    func testRowHitRegionsTileTheFullHeightWithoutGaps() {
+    func testHoverIndexResolvesEveryVerticalPositionToOnePage() {
         let metrics = SegmentedPageNavigatorMetrics(
             availableHeight: 120,
             itemCount: 5
         )
 
-        XCTAssertEqual(metrics.rowMinY(for: 0), 0)
-        XCTAssertEqual(metrics.rowMinY(for: 4), 96)
-        XCTAssertEqual(metrics.rowRect(for: 2, width: 38).height, 24)
-        XCTAssertEqual(metrics.rowRect(for: 2, width: 38).width, 38)
-        XCTAssertEqual(metrics.rowRect(for: 4, width: 38).maxY, 120)
+        // 5 rows of 24pt each.
+        XCTAssertEqual(metrics.index(atY: 0), 0)
+        XCTAssertEqual(metrics.index(atY: 12), 0)
+        XCTAssertEqual(metrics.index(atY: 23.9), 0)
+        XCTAssertEqual(metrics.index(atY: 24), 1)
+        XCTAssertEqual(metrics.index(atY: 66), 2)
+        XCTAssertEqual(metrics.index(atY: 108), 4)
 
-        for index in 0..<4 {
-            XCTAssertEqual(
-                metrics.rowRect(for: index, width: 38).maxY,
-                metrics.rowRect(for: index + 1, width: 38).minY,
-                accuracy: 0.0001,
-                "Row \(index) must end exactly where row \(index + 1) starts"
-            )
-        }
+        // Out-of-range positions clamp to the first / last page.
+        XCTAssertEqual(metrics.index(atY: -10), 0)
+        XCTAssertEqual(metrics.index(atY: 120), 4)
+        XCTAssertEqual(metrics.index(atY: 10_000), 4)
+    }
+
+    func testHoverIndexIsNilWithoutRows() {
+        XCTAssertNil(
+            SegmentedPageNavigatorMetrics(availableHeight: 120, itemCount: 0)
+                .index(atY: 10)
+        )
+        XCTAssertNil(
+            SegmentedPageNavigatorMetrics(availableHeight: 0, itemCount: 5)
+                .index(atY: 10)
+        )
+        XCTAssertNil(
+            SegmentedPageNavigatorMetrics(availableHeight: .infinity, itemCount: 5)
+                .index(atY: .infinity)
+        )
     }
 
     func testTooltipPositionStaysInsideAvailableHeight() {

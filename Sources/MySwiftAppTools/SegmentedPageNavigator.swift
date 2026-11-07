@@ -25,10 +25,12 @@ struct SegmentedPageNavigatorMetrics: Equatable {
     let rowHeight: CGFloat
     let segmentHeight: CGFloat
     let availableHeight: CGFloat
+    private let itemCount: Int
     private let firstCenterOffset: CGFloat
 
     init(availableHeight: CGFloat, itemCount: Int) {
         self.availableHeight = max(0, availableHeight)
+        self.itemCount = max(0, itemCount)
 
         guard itemCount > 0 else {
             contentTop = 0
@@ -52,15 +54,18 @@ struct SegmentedPageNavigatorMetrics: Equatable {
         contentTop + firstCenterOffset + rowHeight * CGFloat(index)
     }
 
-    /// The top edge of the hit region for one segment. Rows tile the whole
-    /// available height, so every vertical position inside the rail belongs to
-    /// exactly one page.
-    func rowMinY(for index: Int) -> CGFloat {
-        contentTop + rowHeight * CGFloat(index)
-    }
+    /// The page index whose row contains `y`, clamped to the valid range.
+    ///
+    /// Hover is resolved from the pointer position instead of per-row hover
+    /// hit testing, so a sparse rail cannot leave the tooltip on a wrong page.
+    func index(atY y: CGFloat) -> Int? {
+        guard itemCount > 0, rowHeight > 0, y.isFinite else { return nil }
 
-    func rowRect(for index: Int, width: CGFloat) -> CGRect {
-        CGRect(x: 0, y: rowMinY(for: index), width: width, height: rowHeight)
+        let raw = ((y - contentTop) / rowHeight).rounded(.down)
+        guard raw.isFinite else { return nil }
+
+        let clamped = min(max(raw, 0), CGFloat(itemCount - 1))
+        return Int(clamped)
     }
 
     func tooltipCenterY(for index: Int, tooltipHeight: CGFloat) -> CGFloat {
@@ -128,9 +133,23 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
             )
 
             ZStack(alignment: .topLeading) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    segmentButton(item, metrics: metrics, index: index)
+                // Rows are positioned by layout, never by `.offset`/`.position`.
+                // Transform-based placement leaves every button's layout frame at
+                // the origin, which can make hover regions overlap on the first
+                // row and let the last-drawn page win.
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        segmentButton(item, metrics: metrics)
+                    }
                 }
+                .frame(width: segmentHitWidth, alignment: .topLeading)
+
+                // One transparent interaction layer owns the whole rail, so
+                // hover and clicks are resolved from the pointer's vertical
+                // position instead of per-row hit testing. Buttons below keep
+                // accessibility and keyboard activation.
+                interactionLayer(metrics: metrics)
+                    .zIndex(2)
 
                 if let hoveredIndex,
                    items.indices.contains(hoveredIndex) {
@@ -159,6 +178,11 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
                         .transition(.opacity)
                 }
             }
+            .frame(
+                width: segmentHitWidth,
+                height: metrics.availableHeight,
+                alignment: .topLeading
+            )
             .animation(.easeOut(duration: 0.12), value: hoveredID)
         }
         // Only the rail participates in the parent's layout. The tooltip may
@@ -174,15 +198,44 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
         return items.firstIndex(where: { $0.id == hoveredID })
     }
 
+    private func interactionLayer(
+        metrics: SegmentedPageNavigatorMetrics
+    ) -> some View {
+        Color.clear
+            .frame(width: segmentHitWidth, height: metrics.availableHeight)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    let id = metrics.index(atY: location.y).map { items[$0].id }
+                    if hoveredID != id {
+                        hoveredID = id
+                    }
+                case .ended:
+                    hoveredID = nil
+                }
+            }
+            .gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard let index = metrics.index(atY: value.location.y) else {
+                            return
+                        }
+                        onSelect(items[index].id)
+                    }
+            )
+            // The layer is a pointer-only target; the buttons underneath stay
+            // in the accessibility tree for VoiceOver and keyboard use.
+            .accessibilityHidden(true)
+    }
+
     private func segmentButton(
         _ item: SegmentedPageNavigatorItem<ID>,
-        metrics: SegmentedPageNavigatorMetrics,
-        index: Int
+        metrics: SegmentedPageNavigatorMetrics
     ) -> some View {
         let isCurrent = item.id == currentID
         let isHovered = item.id == hoveredID
         let label = pageLabel(item.pageNumber)
-        let rowHeight = metrics.rowHeight
 
         return Button {
             onSelect(item.id)
@@ -198,25 +251,14 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
                         width: isCurrent || isHovered ? 12 : 7,
                         height: metrics.segmentHeight
                     )
-                    .position(x: segmentX, y: rowHeight / 2)
             }
-            .frame(width: segmentHitWidth, height: rowHeight)
-            // The hit shape must be declared *inside* the button label. A
-            // `contentShape` applied to the button from the outside only turns
-            // the surrounding layout view into a hover target; a plain-styled
-            // button still accepts clicks on its label's rendered pixels only,
-            // which is why previously only the 3pt line was clickable.
+            .frame(width: segmentHitWidth, height: metrics.rowHeight)
+            // Keep the hit shape inside the label so the button itself owns the
+            // full row (used by accessibility and keyboard activation). Pointer
+            // clicks and hover are handled by the interaction layer above.
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(y: metrics.rowMinY(for: index))
-        .onHover { isInside in
-            if isInside {
-                hoveredID = item.id
-            } else if hoveredID == item.id {
-                hoveredID = nil
-            }
-        }
         .accessibilityLabel(label)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [])
     }
