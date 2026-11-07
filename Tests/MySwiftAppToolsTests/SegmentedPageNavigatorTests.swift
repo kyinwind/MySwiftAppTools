@@ -40,6 +40,28 @@ final class SegmentedPageNavigatorTests: XCTestCase {
         XCTAssertEqual(metrics.centerY(for: 199), 399)
     }
 
+    func testRowHitRegionsTileTheFullHeightWithoutGaps() {
+        let metrics = SegmentedPageNavigatorMetrics(
+            availableHeight: 120,
+            itemCount: 5
+        )
+
+        XCTAssertEqual(metrics.rowMinY(for: 0), 0)
+        XCTAssertEqual(metrics.rowMinY(for: 4), 96)
+        XCTAssertEqual(metrics.rowRect(for: 2, width: 38).height, 24)
+        XCTAssertEqual(metrics.rowRect(for: 2, width: 38).width, 38)
+        XCTAssertEqual(metrics.rowRect(for: 4, width: 38).maxY, 120)
+
+        for index in 0..<4 {
+            XCTAssertEqual(
+                metrics.rowRect(for: index, width: 38).maxY,
+                metrics.rowRect(for: index + 1, width: 38).minY,
+                accuracy: 0.0001,
+                "Row \(index) must end exactly where row \(index + 1) starts"
+            )
+        }
+    }
+
     func testTooltipPositionStaysInsideAvailableHeight() {
         let metrics = SegmentedPageNavigatorMetrics(
             availableHeight: 100,

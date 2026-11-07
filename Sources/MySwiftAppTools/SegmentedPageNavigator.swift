@@ -52,6 +52,17 @@ struct SegmentedPageNavigatorMetrics: Equatable {
         contentTop + firstCenterOffset + rowHeight * CGFloat(index)
     }
 
+    /// The top edge of the hit region for one segment. Rows tile the whole
+    /// available height, so every vertical position inside the rail belongs to
+    /// exactly one page.
+    func rowMinY(for index: Int) -> CGFloat {
+        contentTop + rowHeight * CGFloat(index)
+    }
+
+    func rowRect(for index: Int, width: CGFloat) -> CGRect {
+        CGRect(x: 0, y: rowMinY(for: index), width: width, height: rowHeight)
+    }
+
     func tooltipCenterY(for index: Int, tooltipHeight: CGFloat) -> CGFloat {
         let halfHeight = tooltipHeight / 2
         return min(
@@ -171,27 +182,34 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
         let isCurrent = item.id == currentID
         let isHovered = item.id == hoveredID
         let label = pageLabel(item.pageNumber)
+        let rowHeight = metrics.rowHeight
 
         return Button {
             onSelect(item.id)
         } label: {
-            Capsule()
-                .fill(segmentColor(isCurrent: isCurrent, isHovered: isHovered))
-                .frame(
-                    width: isCurrent || isHovered ? 12 : 7,
-                    height: metrics.segmentHeight
-                )
+            ZStack {
+                // A transparent filler makes the label—and therefore the
+                // button—own the entire row rather than just the short line.
+                Color.clear
+
+                Capsule()
+                    .fill(segmentColor(isCurrent: isCurrent, isHovered: isHovered))
+                    .frame(
+                        width: isCurrent || isHovered ? 12 : 7,
+                        height: metrics.segmentHeight
+                    )
+                    .position(x: segmentX, y: rowHeight / 2)
+            }
+            .frame(width: segmentHitWidth, height: rowHeight)
+            // The hit shape must be declared *inside* the button label. A
+            // `contentShape` applied to the button from the outside only turns
+            // the surrounding layout view into a hover target; a plain-styled
+            // button still accepts clicks on its label's rendered pixels only,
+            // which is why previously only the 3pt line was clickable.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Constrain the Button itself before moving it. Applying `position` to an
-        // unconstrained Button can leave every page with the full GeometryReader
-        // hit region, so the last page wins all hover events.
-        .frame(width: segmentHitWidth, height: metrics.rowHeight)
-        .contentShape(Rectangle())
-        .offset(
-            x: 0,
-            y: metrics.centerY(for: index) - metrics.rowHeight / 2
-        )
+        .offset(y: metrics.rowMinY(for: index))
         .onHover { isInside in
             if isInside {
                 hoveredID = item.id
