@@ -94,7 +94,7 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
     private let horizontalPadding: CGFloat
     private let minimumHeight: CGFloat
     private let segmentHalfHitWidth: CGFloat = 11
-    private let tooltipWidth: CGFloat = 78
+    private let tooltipWidth: CGFloat
     private let tooltipHeight: CGFloat = 24
 
     private var segmentX: CGFloat {
@@ -112,6 +112,7 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
         inactiveColor: Color = .secondary.opacity(0.42),
         horizontalPadding: CGFloat = 8,
         minimumHeight: CGFloat = 120,
+        tooltipWidth: CGFloat = 78,
         pageLabel: @escaping (Int) -> String,
         onSelect: @escaping (ID) -> Void
     ) {
@@ -121,6 +122,7 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
         self.inactiveColor = inactiveColor
         self.horizontalPadding = max(0, horizontalPadding)
         self.minimumHeight = max(0, minimumHeight)
+        self.tooltipWidth = max(0, tooltipWidth)
         self.pageLabel = pageLabel
         self.onSelect = onSelect
     }
@@ -157,9 +159,10 @@ public struct SegmentedPageNavigator<ID: Hashable>: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .truncationMode(.tail)
+                        .frame(width: max(tooltipWidth - 16, 1), alignment: .center)
                         .padding(.horizontal, 8)
-                        .frame(minWidth: tooltipWidth, minHeight: tooltipHeight)
+                        .frame(width: tooltipWidth, height: tooltipHeight)
                         .background(.regularMaterial, in: Capsule())
                         .overlay {
                             Capsule()
