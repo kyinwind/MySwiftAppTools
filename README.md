@@ -143,6 +143,7 @@ struct YourApp: App {
 - `AudioPlayer.shared`、`AutoLaunchManager.shared`：单例已自带默认行为。
 - `PermissionManager.shared`：按需请求权限；其目录书签存储由上面的 `DirectoryManager` 配置。
 - `MultiSourceDownloader`、`ComponentsFlowManager`：根据具体任务或页面创建实例。
+- `MemoryCache`、`ComputationCache`、`FileResourceCache`：按业务创建并复用实例，不需要全局配置。
 - `HourglassView` 及其他 SwiftUI 组件：直接在 View 层使用。
 
 ## 工具清单
@@ -270,6 +271,131 @@ KeychainTools.configure(defaultService: "YourApp")
 KeychainTools.save("sk-xxx", account: AppKeychainAccount.openAIApiKey)
 let key = KeychainTools.load(account: AppKeychainAccount.openAIApiKey)
 ```
+
+### 缓存与性能优化
+
+#### 公共缓存组件（CacheKit）
+
+用于重复计算、资源加载、文件读取和解析结果的进程内复用。三个类型可以独立使用，上层复用下层存储，不需要重复缓存同一份数据。无需全局初始化，不依赖 SwiftUI，不增加第三方依赖。
+
+| 类型 | 适用场景 | 调用方式 |
+|---|---|---|
+| `MemoryCache<Key, Value>` | 同步派生值、资源字典、轻量计算 | 同步，NSLock 保护状态 |
+| `ComputationCache<Key, Value>` | 耗时计算、异步资源加载 | actor，合并同 Key 的在途任务 |
+| `FileResourceCache<Value>` | 文件数据、JSON 等解码结果 | 异步，按文件 URL + revision 隔离 |
+
+Key 需符合 `Hashable & Sendable`，Value 需符合 `Sendable`。按业务创建并长期复用缓存实例，不要在 SwiftUI 的 `body` 中反复创建实例。
+
+**1. 同步缓存：MemoryCache**
+
+```swift
+import MySwiftAppTools
+
+let cache = MemoryCache<String, Int>(policy: .init(countLimit: 256))
+let text = "Hello world"
+
+let count = cache.value(for: text) {
+    text.split(separator: " ").count
+}
+// 同一 key 命中后不会再次执行加载闭包。
+let again = cache.value(for: text) {
+    text.split(separator: " ").count
+}
+
+cache.insert(2, for: text)
+cache.removeValue(for: text)
+cache.removeAll()
+```
+
+加载闭包在锁外执行，同步并发 miss 可能重复计算；如果必须合并并发请求，请使用 ComputationCache。同步冷加载仍占用调用线程，不宜在主线程读取大文件或进行重计算。
+
+**2. 异步计算缓存：ComputationCache**
+
+```swift
+let calculations = ComputationCache<String, Int>(policy: .init(
+    countLimit: 128,
+    timeToLive: .seconds(600),
+    recordsStatistics: true
+))
+
+func calculate(_ input: String) async throws -> Int {
+    try await calculations.value(for: "v1:\(input)", priority: .utility) {
+        input.utf8.reduce(0) { $0 + Int($1) }
+    }
+}
+
+// 在异步上下文调用
+let result = try await calculate("example")
+let statistics = await calculations.statistics
+await calculations.removeAll(cancelInFlight: true)
+```
+
+同 Key 的并发 miss 共享首个请求的 loader、cost 和 priority。失败不缓存；loader 由 detached Task 执行，不继承调用者 actor 或 Task-local 值。单个等待者取消不会取消共享任务，也不会立即唤醒等待者；不同 Key 的并发数量由调用方控制。不要在 loader 中递归等待同一缓存的同一 Key。
+
+**3. 文件资源缓存：FileResourceCache**
+
+```swift
+import Foundation
+
+let files = FileResourceCache<Data>(policy: .init(
+    countLimit: 32,
+    totalCostLimit: 64 * 1024 * 1024
+))
+
+func read(_ url: URL, revision: String) async throws -> Data {
+    try await files.data(at: url, revision: revision)
+}
+
+struct Document: Decodable, Sendable {
+    let title: String
+}
+
+let documents = FileResourceCache<Document>()
+
+func readDocument(_ url: URL, revision: String) async throws -> Document {
+    try await documents.value(at: url, revision: revision) { source in
+        let data = try Data(contentsOf: source)
+        return try JSONDecoder().decode(Document.self, from: data)
+    }
+}
+```
+
+`FileResourceKey` 使用标准化文件 URL 与调用方提供的 revision。文件内容或解码参数变化时必须更换 revision 或显式失效；命中时不会自动检查文件修改时间。不可变打包资源可使用固定版本。沙盒权限、安全作用域 URL 的访问和撤销授权后的清理由调用方负责。
+
+**统一策略：CachePolicy**
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `countLimit` | `128`（FileResourceCache 默认 64） | 最大条目数，0 表示不存储 |
+| `totalCostLimit` | `nil` | 可选总成本上限，单位由调用方决定 |
+| `timeToLive` | `nil` | 自写入起的有效期，nil 不自动过期，0 不存储 |
+| `recordsStatistics` | `false` | 是否统计查询命中、未命中、写入、淘汰、过期 |
+
+默认采用 FIFO 淘汰（不是 LRU）；TTL 使用单调时钟惰性清理，无后台定时器。MemoryCache / ComputationCache 可调用 `purgeExpired()` 主动清理。未访问的过期条目仍可能计入 count 和 totalCost。普通值默认 cost 为 1，`FileResourceCache<Data>.data(at:revision:)` 按字节计费；其他值可传 cost 闭包，不代表精确内存测量。
+
+**统计与失效**
+
+```swift
+let cache = MemoryCache<String, Data>(policy: .init(
+    countLimit: 64,
+    totalCostLimit: 32 * 1024 * 1024,
+    recordsStatistics: true
+))
+cache.insert(Data([1, 2, 3]), for: "sample", cost: 3)
+_ = cache.value(for: "sample")
+let stats = cache.statistics
+print(stats?.hits ?? 0)
+print(stats?.hitRate ?? 0)
+cache.removeAll(resetStatistics: true)
+```
+
+`CacheStatistics` 提供 hits、misses、insertions、evictions、expirations、hitRate；未启用时 statistics 为 nil，没有查询时 hitRate 为 nil。异步合并请求仍按各次查询统计 miss，不等同实际 loader 执行次数。异步组件的统计和失效操作需 await。
+
+手动写入、删除、清空可以阻止已失效的在途结果重新写入当前缓存，但已发起的请求仍可能收到旧值。业务需要严格新鲜性时，应使用版本化 Key，并在应用结果前核对版本。
+
+**适用边界：** 仅缓存可重建的派生数据，不是事实来源。退出进程后缓存消失；不自动落盘、监控文件变化、共享跨进程状态或验证权限。统计默认关闭，无自动日志。不要把缓存当作购买权益、权限或数据库的权威数据源。
+
+完整设计及示例见 [公共缓存组件设计和使用指南](Sources/MySwiftAppTools/docs/20261201-Cache设计和使用指南.md)。
 
 ### 日志与调试
 
