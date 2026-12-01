@@ -21,6 +21,27 @@ MySwiftAppTools 的版本变动记录。
 
 ---
 
+## [Unreleased] — 2026-12-01
+
+### 新增
+
+- **公共缓存组件（CacheKit）**：新增三个可独立使用、逐层复用的泛型缓存类型，统一采用 `CachePolicy` 和 `CacheStatistics`，不增加第三方依赖。
+  - `MemoryCache<Key, Value>`：线程安全的同步内存缓存，支持懒加载、条目与 cost 上限、FIFO 淘汰、TTL 惰性过期、手动失效及可选统计；加载闭包在锁外执行，同步并发 miss 不保证合并。
+  - `ComputationCache<Key, Value>`：基于 actor 的异步计算缓存，同 Key 在途任务合并（single-flight），失败可重试，支持失效时选择取消旧任务，防止旧结果回写。单个等待者取消不会取消共享任务，取消检查不保证立即返回。
+  - `FileResourceCache<Value>` / `FileResourceKey`：基于标准化文件 URL 与显式 revision 的文件数据及解析结果缓存，`Data` 便捷接口按字节计费。文件变化、解码参数和权限失效由调用方管理。
+- 新增 `CacheKitTests.swift`，共 13 项测试（MemoryCache 8 项、ComputationCache 4 项、FileResourceCache 1 项），覆盖容量、TTL、统计、同步失效、Optional、并发访问、异步合并、失败重试、取消语义及文件版本隔离。已提交测试源码，实际 MySwiftAppTools macOS/Swift 6.3 构建与全量测试待本机验证。
+
+### 文档
+
+- README 新增缓存与性能优化章节，包含三个类型的选型、公开 API、同步/异步/文件解析示例、统一策略、统计和失效约定。
+- 完整设计见 [Cache 设计和使用指南](Sources/MySwiftAppTools/docs/20261201-Cache设计和使用指南.md)。
+
+### 兼容性说明
+
+- 新增可选使用的公开 API，不改变现有业务工具或初始化流程；最低平台仍为 macOS 14，Swift 6。
+- 仅进程内缓存，无默认磁盘写入、后台定时器、自动日志或跨进程同步；统计默认关闭。
+- 版本号待发布时确定，本条不代表已创建 tag 或完成 macOS 全量验收。
+
 ## [0.1.77] — 2026-11-11
 
 ### 新增
