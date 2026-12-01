@@ -1,7 +1,12 @@
 import Foundation
 
-/// Capacity and freshness policy for an individual, process-local cache.
-public struct CachePolicy: Sendable {
+/// Capacity and freshness policy shared by every cache layer.
+///
+/// The name carries the `MemoryCache` prefix on purpose: all three layers
+/// (`MemoryCache`, `ComputationCache`, `FileResourceCache`) store results in
+/// process memory, so a generic `CachePolicy` would collide with unrelated
+/// third-party types (HTTP cache policies and alike) at the call site.
+public struct MemoryCachePolicy: Sendable {
     public let countLimit: Int
     /// Units are defined by the caller (for example, bytes for Data).
     public let totalCostLimit: Int?
@@ -15,9 +20,9 @@ public struct CachePolicy: Sendable {
         timeToLive: Duration? = nil,
         recordsStatistics: Bool = false
     ) {
-        precondition(countLimit >= 0, "Cache count limit must not be negative")
-        precondition(totalCostLimit.map { $0 >= 0 } ?? true, "Cache cost limit must not be negative")
-        precondition(timeToLive.map { $0 >= .zero } ?? true, "Cache TTL must not be negative")
+        precondition(countLimit >= 0, "MemoryCache count limit must not be negative")
+        precondition(totalCostLimit.map { $0 >= 0 } ?? true, "MemoryCache cost limit must not be negative")
+        precondition(timeToLive.map { $0 >= .zero } ?? true, "MemoryCache TTL must not be negative")
         self.countLimit = countLimit
         self.totalCostLimit = totalCostLimit
         self.timeToLive = timeToLive
@@ -53,7 +58,7 @@ public final class MemoryCache<Key: Hashable & Sendable, Value: Sendable>: @unch
         var count: Int
     }
 
-    public let policy: CachePolicy
+    public let policy: MemoryCachePolicy
     private let lock = NSLock()
     private let now: @Sendable () -> ContinuousClock.Instant
     private var entries: [Key: Entry] = [:]
@@ -62,12 +67,12 @@ public final class MemoryCache<Key: Hashable & Sendable, Value: Sendable>: @unch
     private var costTotal = 0
     private var counters = CacheStatistics()
 
-    public convenience init(policy: CachePolicy = .init()) {
+    public convenience init(policy: MemoryCachePolicy = .init()) {
         self.init(policy: policy, now: { ContinuousClock().now })
     }
 
     // Internal clock injection for deterministic expiry tests.
-    init(policy: CachePolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+    init(policy: MemoryCachePolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.policy = policy
         self.now = now
     }
@@ -88,10 +93,13 @@ public final class MemoryCache<Key: Hashable & Sendable, Value: Sendable>: @unch
     /// Returns false if capacity, cost limit or zero TTL prevents admission.
     @discardableResult
     public func insert(_ value: Value, for key: Key, cost: Int = 1) -> Bool {
-        precondition(cost >= 0, "Cache cost must not be negative")
+        precondition(cost >= 0, "MemoryCache cost must not be negative")
         return lock.withLock {
+            // Only invalidate outstanding loads once the new value is actually stored;
+            // a rejected insert must not silently drop the previous value or its in-flight load.
+            guard store(value, for: key, cost: cost) else { return false }
             loading.removeValue(forKey: key)
-            return store(value, for: key, cost: cost)
+            return true
         }
     }
 
@@ -117,7 +125,7 @@ public final class MemoryCache<Key: Hashable & Sendable, Value: Sendable>: @unch
         do {
             let result = try loader()
             let resultCost = cost(result)
-            precondition(resultCost >= 0, "Cache cost must not be negative")
+            precondition(resultCost >= 0, "MemoryCache cost must not be negative")
             return lock.withLock {
                 guard completeLoad(for: key, token: token) else { return result }
                 if let existing = lookup(key, record: false) { return existing }
@@ -195,9 +203,11 @@ public final class MemoryCache<Key: Hashable & Sendable, Value: Sendable>: @unch
     }
 
     private func store(_ value: Value, for key: Key, cost: Int) -> Bool {
-        removeEntry(for: key)
         let limit = policy.totalCostLimit ?? Int.max
         guard policy.countLimit > 0, cost <= limit, policy.timeToLive != .zero else { return false }
+        // Remove the previous entry only after admission checks pass, so a rejected
+        // insert leaves the existing value and its cost intact.
+        removeEntry(for: key)
         let instant = now()
         if entries.count >= policy.countLimit || costTotal > limit - cost {
             _ = purgeExpiredLocked(at: instant)

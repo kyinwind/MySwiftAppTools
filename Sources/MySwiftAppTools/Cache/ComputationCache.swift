@@ -16,7 +16,7 @@ public actor ComputationCache<Key: Hashable & Sendable, Value: Sendable> {
     private let memory: MemoryCache<Key, Value>
     private var flights: [Key: Flight] = [:]
 
-    public init(policy: CachePolicy = .init()) {
+    public init(policy: MemoryCachePolicy = .init()) {
         memory = MemoryCache(policy: policy)
     }
 
@@ -45,7 +45,7 @@ public actor ComputationCache<Key: Hashable & Sendable, Value: Sendable> {
             let task = Task.detached(priority: priority) {
                 let value = try await loader()
                 let resultCost = cost(value)
-                precondition(resultCost >= 0, "Cache cost must not be negative")
+                precondition(resultCost >= 0, "MemoryCache cost must not be negative")
                 return Loaded(value: value, cost: resultCost)
             }
             flight = Flight(id: UUID(), task: task)
@@ -70,8 +70,11 @@ public actor ComputationCache<Key: Hashable & Sendable, Value: Sendable> {
     /// Replaces a key. The old task cannot overwrite the new value.
     @discardableResult
     public func insert(_ value: Value, for key: Key, cost: Int = 1, cancelInFlight: Bool = false) -> Bool {
+        // Store first: if the value is rejected by policy, keep the existing value and
+        // let any in-flight load still publish its result.
+        guard memory.insert(value, for: key, cost: cost) else { return false }
         invalidateFlight(for: key, cancel: cancelInFlight)
-        return memory.insert(value, for: key, cost: cost)
+        return true
     }
 
     /// Invalidates cached and in-flight results. Existing callers can still receive an old result

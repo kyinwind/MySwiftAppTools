@@ -238,4 +238,29 @@ final class PublicAPITests: XCTestCase {
             XCTAssertFalse(text.contains("%d"), "格式化占位符没有被替换：\(text)")
         }
     }
+
+    // 普通 import（非 @testable）：这里显式写出策略类型名，证明外部调用方无需全限定即可使用，
+    // 也保证以后改名会先在这个文件报错。
+    func testMemoryCachePolicyPublicTypeCompiles() async throws {
+        let policy = MemoryCachePolicy(countLimit: 8, totalCostLimit: 16, timeToLive: .seconds(30))
+        let memory = MemoryCache<String, Int>(policy: policy)
+        memory.insert(1, for: "k")
+        XCTAssertEqual(memory.value(for: "k"), 1)
+        XCTAssertEqual(memory.policy.countLimit, 8)
+        XCTAssertEqual(memory.policy.totalCostLimit, 16)
+        XCTAssertNil(memory.statistics)
+
+        let computed = ComputationCache<String, Int>(policy: policy)
+        let computedValue = try await computed.value(for: "k") { 2 }
+        XCTAssertEqual(computedValue, 2)
+
+        let files = FileResourceCache<Data>(policy: policy)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1, 2, 3]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try await files.data(at: url, revision: "v1")
+        XCTAssertEqual(data, Data([1, 2, 3]))
+        let cachedCount = await files.count
+        XCTAssertEqual(cachedCount, 1)
+    }
 }

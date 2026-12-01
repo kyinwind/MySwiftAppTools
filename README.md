@@ -291,7 +291,7 @@ Key 需符合 `Hashable & Sendable`，Value 需符合 `Sendable`。按业务创�
 ```swift
 import MySwiftAppTools
 
-let cache = MemoryCache<String, Int>(policy: .init(countLimit: 256))
+let cache = MemoryCache<String, Int>(policy: MemoryCachePolicy(countLimit: 256))
 let text = "Hello world"
 
 let count = cache.value(for: text) {
@@ -362,7 +362,10 @@ func readDocument(_ url: URL, revision: String) async throws -> Document {
 
 `FileResourceKey` 使用标准化文件 URL 与调用方提供的 revision。文件内容或解码参数变化时必须更换 revision 或显式失效；命中时不会自动检查文件修改时间。不可变打包资源可使用固定版本。沙盒权限、安全作用域 URL 的访问和撤销授权后的清理由调用方负责。
 
-**统一策略：CachePolicy**
+**统一策略：MemoryCachePolicy**
+
+三个类型共用同一个策略类型，因为它们的存储层都落在进程内存里。类型名特意带上 `MemoryCache` 前缀：写 `CachePolicy` 会和第三方库（HTTP 缓存策略之类）的同名类型冲突，调用方得写全限定名才能消歧。
+
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
@@ -371,7 +374,7 @@ func readDocument(_ url: URL, revision: String) async throws -> Document {
 | `timeToLive` | `nil` | 自写入起的有效期，nil 不自动过期，0 不存储 |
 | `recordsStatistics` | `false` | 是否统计查询命中、未命中、写入、淘汰、过期 |
 
-默认采用 FIFO 淘汰（不是 LRU）；TTL 使用单调时钟惰性清理，无后台定时器。MemoryCache / ComputationCache 可调用 `purgeExpired()` 主动清理。未访问的过期条目仍可能计入 count 和 totalCost。普通值默认 cost 为 1，`FileResourceCache<Data>.data(at:revision:)` 按字节计费；其他值可传 cost 闭包，不代表精确内存测量。
+默认采用 FIFO 淘汰（不是 LRU）；TTL 使用单调时钟惰性清理，无后台定时器。三个类型都可调用 `purgeExpired()` 主动清理。未访问的过期条目仍可能计入 count 和 totalCost。普通值默认 cost 为 1，`FileResourceCache<Data>.data(at:revision:)` 按字节计费；其他值可传 cost 闭包，不代表精确内存测量。
 
 **统计与失效**
 
@@ -395,7 +398,7 @@ cache.removeAll(resetStatistics: true)
 
 **适用边界：** 仅缓存可重建的派生数据，不是事实来源。退出进程后缓存消失；不自动落盘、监控文件变化、共享跨进程状态或验证权限。统计默认关闭，无自动日志。不要把缓存当作购买权益、权限或数据库的权威数据源。
 
-完整设计及示例见 [公共缓存组件设计和使用指南](Sources/MySwiftAppTools/docs/20261201-Cache设计和使用指南.md)。
+完整设计及示例见 [公共缓存组件设计和使用指南](docs/20261201-Cache设计和使用指南.md)。
 
 ### 日志与调试
 

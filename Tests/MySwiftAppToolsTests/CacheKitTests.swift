@@ -47,6 +47,26 @@ struct MemoryCacheTests {
         #expect(cache.totalCost == 1)
     }
 
+    @Test func policyIsSharedAcrossAllLayers() async throws {
+        // 显式写出类型名：三层的策略是同一个公开类型，改名时这里会先报错。
+        let policy = MemoryCachePolicy(
+            countLimit: 4,
+            totalCostLimit: 8,
+            timeToLive: .seconds(30),
+            recordsStatistics: true
+        )
+        let memory = MemoryCache<String, Int>(policy: policy)
+        let computed = ComputationCache<String, Int>(policy: policy)
+        let files = FileResourceCache<Data>(policy: policy)
+
+        #expect(memory.policy.countLimit == 4)
+        #expect(memory.policy.totalCostLimit == 8)
+        #expect(memory.policy.timeToLive == .seconds(30))
+        #expect(memory.policy.recordsStatistics)
+        #expect(await computed.count == 0)
+        #expect(await files.count == 0)
+    }
+
     @Test func ttlAndPurge() {
         let clock = TestClock()
         let cache = MemoryCache<String, Int>(policy: .init(timeToLive: .seconds(2), recordsStatistics: true), now: { clock.now() })
@@ -96,6 +116,18 @@ struct MemoryCacheTests {
         }
         #expect(another == 3)
         #expect(cache.value(for: "b") == nil)
+    }
+
+    @Test func failedInsertKeepsExistingValue() {
+        let cache = MemoryCache<String, Int>(policy: .init(countLimit: 4, totalCostLimit: 10))
+        #expect(cache.insert(1, for: "a", cost: 2))
+        // 超限的替换必须失败，且不能把同 key 的旧值一起删掉。
+        #expect(!cache.insert(9, for: "a", cost: 20))
+        #expect(cache.value(for: "a") == 1)
+        #expect(cache.totalCost == 2)
+        // 零容量同理：不存储，但也不该破坏已有内容。
+        let zero = MemoryCache<String, Int>(policy: .init(countLimit: 0))
+        #expect(!zero.insert(1, for: "b"))
     }
 
     @Test func zeroCapacityAndZeroTTL() {
@@ -192,6 +224,13 @@ struct ComputationCacheTests {
         await gate.open()
         #expect(try await old.value == 1)
         #expect(await cache.value(for: "a") == 2)
+    }
+
+    @Test func failedInsertKeepsExistingValue() async {
+        let cache = ComputationCache<String, Int>(policy: .init(countLimit: 4, totalCostLimit: 10))
+        #expect(await cache.insert(1, for: "a", cost: 2))
+        #expect(await cache.insert(9, for: "a", cost: 20) == false)
+        #expect(await cache.value(for: "a") == 1)
     }
 
     @Test func errorsAreRetried() async throws {

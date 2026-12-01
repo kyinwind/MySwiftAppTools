@@ -19,7 +19,7 @@ public struct FileResourceKey: Hashable, Sendable {
 public final class FileResourceCache<Value: Sendable>: Sendable {
     private let cache: ComputationCache<FileResourceKey, Value>
 
-    public init(policy: CachePolicy = .init(countLimit: 64)) {
+    public init(policy: MemoryCachePolicy = .init(countLimit: 64)) {
         cache = ComputationCache(policy: policy)
     }
 
@@ -49,6 +49,10 @@ public final class FileResourceCache<Value: Sendable>: Sendable {
     public func removeAll(cancelInFlight: Bool = false, resetStatistics: Bool = false) async {
         await cache.removeAll(cancelInFlight: cancelInFlight, resetStatistics: resetStatistics)
     }
+
+    /// Removes expired entries without starting a periodic timer.
+    @discardableResult
+    public func purgeExpired() async -> Int { await cache.purgeExpired() }
 
     public var count: Int { get async { await cache.count } }
     public var totalCost: Int { get async { await cache.totalCost } }
